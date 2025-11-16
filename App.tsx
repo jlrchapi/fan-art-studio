@@ -1,11 +1,24 @@
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react'; // AÑADIDO: useEffect
 import { editImageWithPrompt } from './services/geminiService';
 import { UploadIcon, SparklesIcon, XCircleIcon, LoadingSpinner } from './components/icons';
 
 interface ImageFile {
   dataUrl: string;
   mimeType: string;
+}
+
+// AÑADIDO: Función de utilidad para enviar datos de vuelta a Flutter.
+// Comprueba si el canal de comunicación existe antes de enviar.
+function sendToFlutter(dataObject: object) {
+  // 'FlutterChannel' es el nombre del canal que nuestra app Flutter estará escuchando.
+  if (window.FlutterChannel && window.FlutterChannel.postMessage) {
+    window.FlutterChannel.postMessage(JSON.stringify(dataObject));
+    console.log("SUCCESS: Data sent to FlutterChannel.", dataObject);
+  } else {
+    // Este log es útil para probar en el navegador sin Flutter.
+    console.log("FlutterChannel not available. Data to send:", JSON.stringify(dataObject));
+  }
 }
 
 const Header: React.FC = () => (
@@ -70,12 +83,55 @@ const ImageUploader: React.FC<ImageUploaderProps> = ({ onImageUpload, originalIm
   );
 };
 
+// AÑADIDO: Definición de la interfaz global para TypeScript
+declare global {
+  interface Window {
+    setInitialData: (jsonData: string) => void;
+    FlutterChannel?: {
+      postMessage: (message: string) => void;
+    };
+  }
+}
+
 const App: React.FC = () => {
   const [originalImage, setOriginalImage] = useState<ImageFile | null>(null);
   const [editedImage, setEditedImage] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  // AÑADIDO: State para almacenar datos que vienen de Flutter
+  const [bookId, setBookId] = useState<string | null>(null);
+  const [characterName, setCharacterName] = useState<string | null>(null);
+
+  // AÑADIDO: useEffect para registrar la función global `setInitialData` cuando el componente se monta.
+  useEffect(() => {
+    window.setInitialData = (jsonData: string) => {
+      try {
+        console.log("Received data from Flutter:", jsonData);
+        const data = JSON.parse(jsonData);
+        if (data.initialPrompt) {
+          setPrompt(data.initialPrompt);
+        }
+        // Opcional: si Flutter envía una imagen para editar
+        if (data.coverImageUrl) {
+            setOriginalImage({ dataUrl: data.coverImageUrl, mimeType: 'image/jpeg' });
+        }
+        if (data.bookId) {
+            setBookId(data.bookId);
+        }
+        if (data.characterName) {
+            setCharacterName(data.characterName);
+        }
+      } catch (e) {
+        console.error("Error parsing initial data from Flutter:", e);
+      }
+    };
+    // Limpieza al desmontar el componente
+    return () => {
+        delete window.setInitialData;
+    }
+  }, []); // El array vacío asegura que esto solo se ejecute una vez.
 
   const handleImageUpload = useCallback((image: ImageFile) => {
     setOriginalImage(image);
@@ -93,13 +149,20 @@ const App: React.FC = () => {
     setError(null);
 
     try {
-      // Remove the data URL prefix for the API call
       const base64Data = originalImage.dataUrl.split(',')[1];
       const newImageBase64 = await editImageWithPrompt(base64Data, originalImage.mimeType, prompt);
       
-      // Re-add prefix for display
       const newImageDataUrl = `data:${originalImage.mimeType};base64,${newImageBase64}`;
       setEditedImage(newImageDataUrl);
+
+      // AÑADIDO: Llamamos a nuestra función para enviar el resultado a Flutter.
+      sendToFlutter({
+          eventType: 'fanArtGenerated',
+          imageUrl: newImageDataUrl, // La imagen generada en base64
+          prompt: prompt,
+          bookId: bookId,
+          characterName: characterName
+      });
 
     } catch (e: any) {
       console.error('Error generating image:', e);
